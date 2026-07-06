@@ -1,41 +1,45 @@
 # Respiratory Sound Classification — ICBHI 2017
 
-
-
-## Overview
-
-This project tackles automatic classification of respiratory sounds using the **ICBHI 2017** benchmark dataset. The goal is to assist in diagnosing pulmonary diseases such as asthma, chronic bronchitis, and pneumonia by classifying respiratory cycles into four categories:
+Automatic classification of respiratory sounds using deep learning, evaluated on the **ICBHI 2017** benchmark dataset. The goal is to assist in diagnosing pulmonary diseases (asthma, COPD, pneumonia) by classifying respiratory cycles into four categories.
 
 | Class | Description |
 |-------|-------------|
-| **Normal** | No anomaly detected |
-| **Crackle** | Short, discontinuous popping sounds |
-| **Wheeze** | Continuous, high-pitched tonal sounds |
-| **Both** | Presence of both crackle and wheeze |
+| Normal | No anomaly detected |
+| Crackle | Short, discontinuous popping sounds |
+| Wheeze | Continuous, high-pitched tonal sounds |
+| Both | Presence of both crackle and wheeze |
+
+---
+
+## Repository Structure
+
+```
+├── panns_crnn_approach.ipynb        # Approach 1 — PANNs CNN6 + BiGRU + Attention
+├── efficientnet_b0_v1.ipynb         # Approach 2 — EfficientNet-B0 baseline
+├── efficientnet_b0_v2.ipynb         # Approach 2 — EfficientNet-B0 improved
+└── ast_transformer_approach.ipynb   # Approach 3 — Audio Spectrogram Transformer (AST)
+```
 
 ---
 
 ## Dataset — ICBHI 2017
 
-- **126 patients**
-- **6,898 annotated respiratory cycles**
-- **Key challenges:**
-  - Strong class imbalance (Normal >> Both)
-  - Real-world noise and equipment variability
-  - Overlapping respiratory sounds
+- **126 patients**, **6,898 annotated respiratory cycles**
+- **Key challenges:** strong class imbalance (Normal >> Both), real-world noise, overlapping sounds
 
 ---
 
 ## Approaches
 
-Two complementary deep learning pipelines were explored.
+Three deep learning pipelines were explored and systematically compared.
 
 ---
 
 ### Approach 1 — PANNs CNN6 + BiGRU + Attention
 
-#### Goal
-A non-transformer alternative that combines CNN-based feature extraction with sequential modeling and attention, inspired by PANNs (Pretrained Audio Neural Networks).
+**Notebook:** `panns_crnn_approach.ipynb`
+
+A non-transformer pipeline combining CNN-based feature extraction with sequential modeling and attention, inspired by PANNs (Pretrained Audio Neural Networks).
 
 #### Architecture
 
@@ -49,15 +53,8 @@ A non-transformer alternative that combines CNN-based feature extraction with se
 
 #### Preprocessing
 - Audio segmented into respiratory cycles using ICBHI annotations
-- Resampled to **16 kHz**, normalized, padded to **8 seconds** using **cyclic padding** (avoids silent zero-padding)
+- Resampled to **16 kHz**, normalized, padded to **8 seconds** using **cyclic padding**
 - Converted to **64-band log-mel spectrograms**
-
-#### Class Imbalance Handling
-`WeightedRandomSampler` with soft weighting (inverse class frequency raised to power 0.5).
-
-#### Loss Function
-- **Focal Loss** (γ = 1.5) for 4-class classification
-- **Binary Cross-Entropy** (weight = 0.3) for the normal/abnormal head
 
 #### Training Config
 
@@ -65,11 +62,12 @@ A non-transformer alternative that combines CNN-based feature extraction with se
 |-----------|-------|
 | Optimizer | AdamW |
 | Scheduler | CosineAnnealingLR |
+| Loss | Focal Loss (γ=1.5) + BCE auxiliary |
+| Sampler | WeightedRandomSampler (soft, power=0.5) |
 | Epochs | 20 |
 | Batch size | 16 |
-| Best threshold | 0.575 |
 
-#### Results (Official Test Set)
+#### Results
 
 | Metric | Value |
 |--------|-------|
@@ -78,92 +76,111 @@ A non-transformer alternative that combines CNN-based feature extraction with se
 | Specificity | 0.6238 |
 | **ICBHI Score** | **0.5698** |
 
-#### Critical Analysis
-The model achieves reasonable specificity (recognizes normal cycles well) but struggles with sensitivity — particularly for crackles, which are often misclassified as normal. Without pre-trained PANNs weights (e.g., trained on AudioSet), the CNN6 encoder generalizes less effectively than transfer-learning-based approaches.
+#### Analysis
+Reasonable specificity but poor sensitivity, especially on crackles (often misclassified as normal). Without pre-trained PANNs weights (e.g., from AudioSet), the randomly initialized CNN6 encoder generalizes poorly on the limited ICBHI data.
 
 ---
 
 ### Approach 2 — EfficientNet-B0 on Log-Mel Spectrograms
 
-#### Goal
-Build a robust and stable CNN baseline using transfer learning on 2D spectral representations.
+**Notebooks:** `efficientnet_b0_v1.ipynb` (baseline), `efficientnet_b0_v2.ipynb` (improved)
 
-#### Why EfficientNet?
+CNN-based transfer learning treating spectrograms as images.
+
+#### Why EfficientNet-B0?
 - Log-mel spectrograms are 2D (time × frequency) — naturally suited for image CNNs
-- Pre-trained on ImageNet → faster convergence, better generalization on small datasets
-- Lightweight (B0) → reduced overfitting risk on ICBHI's limited data
-- Robust to local variation in noisy clinical signals
+- ImageNet pre-training enables faster convergence and better generalization on small datasets
+- Lightweight architecture reduces overfitting risk on ICBHI's limited data
 
 #### Preprocessing Pipeline
 ```
 Audio (.wav)
   → Cycle segmentation (ICBHI annotations)
-  → Cyclic padding (8 seconds fixed duration)
+  → Cyclic padding (8 seconds)
   → Log-mel spectrogram (128 mel bands)
-  → Normalization
-  → Augmentation
+  → Normalization + Augmentation
   → EfficientNet-B0
   → 4-class classification
 ```
-
----
 
 #### Version 1 — Baseline
 
 | Component | Detail |
 |-----------|--------|
 | Backbone | EfficientNet-B0 (ImageNet pre-trained) |
-| Dropout | 0.3 |
-| Optimizer | AdamW (lr=1e-4, wd=1e-4) |
 | Loss | Focal Loss (γ=2.0) + class weights |
-| Epochs | 50 |
-| Batch size | 32 |
+| Optimizer | AdamW (lr=1e-4, wd=1e-4) |
 | Augmentation | SpecAugment + Gain + Gaussian noise |
-
-**Class Weights (inverse frequency, normalized to sum = 4):**
-
-| Class | Count | Weight |
-|-------|-------|--------|
-| Normal | 2057 | 0.321 |
-| Crackle | 1210 | 0.545 |
-| Wheeze | 501 | 1.317 |
-| Both | 363 | 1.817 |
-
-**Results V1:**
+| Epochs | 50 |
 
 | Metric | Value |
 |--------|-------|
-| ICBHI Score | 0.6347 |
+| **ICBHI Score** | **0.6347** |
 | Sensitivity | 0.5709 |
 | Specificity | 0.6985 |
-| Threshold | 0.340 |
-
----
 
 #### Version 2 — Improvements
 
-New techniques applied to improve the ICBHI score:
+Techniques added over V1:
+- **Mixup augmentation (α=0.4):** blends two random samples to smooth decision boundaries
+- **Warmup LR + Cosine Decay:** linear warmup over 5 epochs → cosine decay
+- **Early Stopping (patience=10):** halted at epoch 28 instead of 80
+- **Label Smoothing (ε=0.1):** improves probability calibration for threshold tuning
 
-- **Mixup Augmentation (α=0.4):** Blends two random samples — `x_mix = λ·x₁ + (1-λ)·x₂` — forcing smoother decision boundaries and better generalization on noisy data.
-- **Warmup LR + Cosine Decay:** Linear warmup over 5 epochs (0 → 1e-4), then cosine decay. Prevents instability at the start of training.
-- **Early Stopping (patience=10):** Halts training if the tuned ICBHI score doesn't improve for 10 epochs. V2 stopped at epoch 28 instead of 80.
-- **Label Smoothing (ε=0.1):** Assigns 0.1/3 probability to non-target classes, improving probability calibration and threshold tuning effectiveness.
-
-**Comparison V1 vs V2:**
-
-| Metric | V1 (Baseline) | V2 (Improved) |
-|--------|--------------|---------------|
-| ICBHI Score | 0.6347 | **0.6450** |
+| Metric | V1 | V2 |
+|--------|----|----|
+| **ICBHI Score** | 0.6347 | **0.6450** |
 | Sensitivity | 0.5709 | **0.6440** |
-| Specificity | 0.6985 | 0.6460 |
-| Threshold | 0.34 | 0.47 |
+| Specificity | **0.6985** | 0.6460 |
 | Epochs run | 50 | 28 |
 
-**Key observations from confusion matrix (V2):**
-- Normal class: 73% (argmax) → 65% (tuned)
-- Crackle recall: 44% → 50% after threshold tuning
-- Wheeze recall: 38% → 43% after threshold tuning
-- **Both class remains hardest** (27% recall) due to severe underrepresentation
+---
+
+### Approach 3 — Audio Spectrogram Transformer (AST)
+
+**Notebook:** `ast_transformer_approach.ipynb`
+
+Fine-tuning a transformer pre-trained on AudioSet for respiratory sound classification, using the [ICBHI-AST-SAM](https://github.com/Atakanisik/ICBHI-AST-SAM) repository as the starting point.
+
+#### Why AST?
+The Audio Spectrogram Transformer (AST) treats the spectrogram as a sequence of patches and applies self-attention across all time-frequency positions — a fundamentally different inductive bias compared to CNNs. Pre-training on AudioSet (2M audio clips) provides strong audio representations before fine-tuning on the small ICBHI dataset.
+
+#### Architecture
+
+| Component | Detail |
+|-----------|--------|
+| Backbone | AST (`MIT/ast-finetuned-audioset-10-10-0.4593`) |
+| Feature extraction | `ASTFeatureExtractor` on 8s cyclic-padded waveforms at 16 kHz |
+| Classifier head | Linear layer on mean-pooled hidden states |
+| Fine-tuning | End-to-end from epoch 1 |
+
+#### Experiments
+
+Four training recipes were explored incrementally:
+
+| Experiment | Key Change | ICBHI Score | Se | Sp |
+|------------|-----------|-------------|-----|-----|
+| Reproduced baseline | AdamW + CrossEntropy + CosineAnnealingLR | 0.6751 | 0.68 | 0.67 |
+| EMA + bias calibration | EMA (decay=0.999) + normal-class bias tuning | 0.6716 | 0.72 | 0.63 |
+| Focal Loss + EMA | Focal Loss (γ=2) + soft sampler (power=0.4) + EMA | 0.6763 | 0.65 | 0.70 |
+| **SpecAugment + EMA** | Time/frequency masking on features + EMA + bias | **0.6835** | **0.68** | **0.68** |
+
+Paper baseline reference: **0.6810** (Se=0.68, Sp=0.68)
+
+#### Best Configuration
+
+| Parameter | Value |
+|-----------|-------|
+| Augmentation | SpecAugment (time + frequency masking on precomputed features) |
+| Optimizer | AdamW |
+| Scheduler | CosineAnnealingLR |
+| Loss | CrossEntropy (label smoothing=0.08) |
+| Sampler | WeightedRandomSampler (soft, power=0.4) |
+| EMA decay | 0.999 |
+| Evaluation | Bias-calibrated argmax |
+
+#### Analysis
+SpecAugment + EMA slightly surpasses the published paper baseline (+0.0025 ICBHI score). The main challenge is that heavy class rebalancing (sampler power=1.0) improves sensitivity at the cost of specificity; a softer power (0.4) provides a better Se/Sp balance. The AST's AudioSet pre-training gives it a decisive advantage over the randomly initialized CNN6 encoder in Approach 1.
 
 ---
 
@@ -173,13 +190,22 @@ New techniques applied to improve the ICBHI score:
 |----------|-------------|-------------|-------------|
 | PANNs CNN6 + BiGRU + Attention | 0.5698 | 0.5157 | 0.6238 |
 | EfficientNet-B0 V1 | 0.6347 | 0.5709 | 0.6985 |
-| **EfficientNet-B0 V2** | **0.6450** | **0.6440** | 0.6460 |
+| EfficientNet-B0 V2 | 0.6450 | 0.6440 | 0.6460 |
+| AST (Reproduced Baseline) | 0.6751 | 0.6800 | 0.6700 |
+| **AST + SpecAugment + EMA** | **0.6835** | **0.6800** | **0.6800** |
 
-EfficientNet-B0 with transfer learning outperforms the PANNs-inspired approach, primarily because it benefits from pre-trained ImageNet weights. The PANNs approach used a randomly initialized CNN6 encoder, limiting its generalization capacity.
+**Key takeaways:**
+- Transfer learning from large-scale audio data (AudioSet) consistently outperforms task-specific architectures trained from scratch
+- The AST transformer achieves the best overall balance between sensitivity and specificity
+- EfficientNet-B0 offers a strong CNN baseline with faster training and simpler deployment
 
 ---
 
+## Tech Stack
 
+`Python` · `PyTorch` · `HuggingFace Transformers` · `librosa` · `scikit-learn` · `Kaggle GPU`
+
+---
 
 ## Key Concepts
 
@@ -188,7 +214,9 @@ EfficientNet-B0 with transfer learning outperforms the PANNs-inspired approach, 
 | **ICBHI Score** | Mean of sensitivity and specificity: `(Se + Sp) / 2` |
 | **Sensitivity** | True positive rate for abnormal cycles |
 | **Specificity** | True positive rate for normal cycles |
-| **Threshold Tuning** | Choosing the best decision threshold on the validation set to balance Se and Sp |
-| **Cyclic Padding** | Repeating the audio signal to reach a fixed length (avoids silent zero-padding) |
-| **Focal Loss** | Loss function that down-weights easy examples to focus learning on hard ones |
+| **Cyclic Padding** | Repeating the audio signal cyclically to reach a fixed length |
+| **Focal Loss** | Loss that down-weights easy examples to focus training on hard ones |
 | **Log-Mel Spectrogram** | 2D time-frequency representation scaled to the Mel perceptual scale |
+| **AST** | Audio Spectrogram Transformer — treats spectrograms as patch sequences for self-attention |
+| **EMA** | Exponential Moving Average of model weights — stabilizes evaluation metrics |
+| **SpecAugment** | Data augmentation masking random time and frequency bands |
